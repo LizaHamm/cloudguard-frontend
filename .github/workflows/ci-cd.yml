@@ -65,3 +65,45 @@ jobs:
         run: |
           docker push "$IMAGE:latest"
           docker push "$IMAGE:$GITHUB_SHA"
+
+  deploy:
+    needs: docker_image
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    timeout-minutes: 10
+
+    permissions:
+      contents: read
+      packages: read
+
+    steps:
+      - name: Connect to Tailscale
+        uses: tailscale/github-action@v4
+        with:
+          authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
+
+      - name: Deploy on Google Cloud
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          umask 077
+
+          KEY="$RUNNER_TEMP/cloudguard_key"
+          HOSTS="$RUNNER_TEMP/cloudguard_known_hosts"
+
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$KEY"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$HOSTS"
+
+          trap 'rm -f "$KEY" "$HOSTS"' EXIT
+
+          printf '%s\n' "$GHCR_TOKEN" | ssh \
+            -i "$KEY" \
+            -o IdentitiesOnly=yes \
+            -o BatchMode=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$HOSTS" \
+            -o ConnectTimeout=20 \
+            cloudguard-ci@100.118.219.4 \
+            "deploy $GITHUB_SHA $GITHUB_ACTOR"
