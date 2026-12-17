@@ -39,8 +39,43 @@ jobs:
           cp index.html app.js style.css dist/
           ls -lh dist/
 
-  docker_image:
+  security_scan:
     needs: build
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Scan secrets
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: v0.77.0
+          scan-type: fs
+          scan-ref: .
+          scanners: secret
+          format: table
+          exit-code: '1'
+
+      - name: Build image for security scan
+        run: docker build -t "$IMAGE:$GITHUB_SHA" .
+
+      - name: Scan Docker image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: v0.77.0
+          image-ref: ${{ env.IMAGE }}:${{ github.sha }}
+          scanners: vuln,secret
+          format: table
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+
+  docker_image:
+    needs: security_scan
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main'
 
@@ -60,6 +95,16 @@ jobs:
       - name: Build Docker image
         run: |
           docker build -t "$IMAGE:latest" -t "$IMAGE:$GITHUB_SHA" .
+
+      - name: Verify image before publishing
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          version: v0.77.0
+          image-ref: ${{ env.IMAGE }}:${{ github.sha }}
+          scanners: vuln,secret
+          format: table
+          severity: HIGH,CRITICAL
+          exit-code: '1'
 
       - name: Push Docker image
         run: |
