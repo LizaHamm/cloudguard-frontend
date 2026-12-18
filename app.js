@@ -46,7 +46,7 @@ async function detail(id,scroll=true){
   if(admin){field(f,"assigned_to","Technicien",[["","Non affecté"],...state.tech.map(t=>[String(t.id),t.name])],d.assigned_to==null?"":String(d.assigned_to));field(f,"priority","Priorité",["LOW","MEDIUM","HIGH","CRITICAL"].map(p=>[p,txt(p)]),d.priority);}
   field(f,"status","Statut",[[d.status,txt(d.status)],...(next?[[next,txt(next)]]:[])],d.status);
   const b=el("button","Enregistrer");b.type="submit";f.append(b);
-  f.onsubmit=e=>{e.preventDefault();run(async()=>{const changes={};const value=new FormData(f);for(const [k,v]of value){const normalized=k==="assigned_to"?(v?Number(v):null):v;if(normalized!==d[k])changes[k]=normalized;}if(!Object.keys(changes).length){notice("Aucune modification.");return;}await api("/api/incidents/"+id,{method:"PATCH",body:JSON.stringify(changes)});notice("Incident mis à jour.");await refresh();});};
+  f.onsubmit=e=>{e.preventDefault();void run(async()=>{const changes={};const value=new FormData(f);for(const [k,v]of value){const normalized=k==="assigned_to"?(v?Number(v):null):v;if(normalized!==d[k])changes[k]=normalized;}if(!Object.keys(changes).length){notice("Aucune modification.");return;}await api("/api/incidents/"+id,{method:"PATCH",body:JSON.stringify(changes)});notice("Incident mis à jour.");await refresh();});};
  }
  const hist=await api("/api/incidents/"+id+"/history"),tbody=$("history-rows");tbody.replaceChildren();for(const e of hist){const tr=el("tr");for(const v of [date(e.created_at),e.author,txt(e.action),txt(e.before_value),txt(e.after_value)])tr.append(el("td",v));tbody.append(tr);}
  if(scroll)$("detail-panel").scrollIntoView({behavior:"smooth",block:"start"});
