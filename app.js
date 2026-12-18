@@ -51,7 +51,7 @@ async function detail(id,scroll=true){
  const hist=await api("/api/incidents/"+id+"/history"),tbody=$("history-rows");tbody.replaceChildren();for(const e of hist){const tr=el("tr");for(const v of [date(e.created_at),e.author,txt(e.action),txt(e.before_value),txt(e.after_value)])tr.append(el("td",v));tbody.append(tr);}
  if(scroll)$("detail-panel").scrollIntoView({behavior:"smooth",block:"start"});
 }
-async function run(fn){try{notice();await fn();}catch(e){notice(e.message,true);}}
+function run(fn){notice();fn().catch(e=>notice(e.message,true));}
 $("login-form").onsubmit=e=>{e.preventDefault();void run(async()=>{const f=Object.fromEntries(new FormData(e.target));const d=await api("/api/auth/login",{method:"POST",body:JSON.stringify(f)});state.token=d.access_token;sessionStorage.setItem("cloudguard_token",state.token);await boot();});};
 $("logout").onclick=()=>logout("Vous êtes déconnecté.");
 $("reload").onclick=()=>run(refresh);
