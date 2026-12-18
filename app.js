@@ -52,12 +52,12 @@ async function detail(id,scroll=true){
  if(scroll)$("detail-panel").scrollIntoView({behavior:"smooth",block:"start"});
 }
 async function run(fn){try{notice();await fn();}catch(e){notice(e.message,true);}}
-$("login-form").onsubmit=e=>{e.preventDefault();run(async()=>{const f=Object.fromEntries(new FormData(e.target));const d=await api("/api/auth/login",{method:"POST",body:JSON.stringify(f)});state.token=d.access_token;sessionStorage.setItem("cloudguard_token",state.token);await boot();});};
+$("login-form").onsubmit=e=>{e.preventDefault();void run(async()=>{const f=Object.fromEntries(new FormData(e.target));const d=await api("/api/auth/login",{method:"POST",body:JSON.stringify(f)});state.token=d.access_token;sessionStorage.setItem("cloudguard_token",state.token);await boot();});};
 $("logout").onclick=()=>logout("Vous êtes déconnecté.");
 $("reload").onclick=()=>run(refresh);
-$("filter-form").onsubmit=e=>{e.preventDefault();state.offset=0;run(list);};
-$("prev").onclick=()=>{state.offset=Math.max(0,state.offset-20);run(list);};
-$("next").onclick=()=>{state.offset+=20;run(list);};
+$("filter-form").onsubmit=e=>{e.preventDefault();state.offset=0;void run(list);};
+$("prev").onclick=()=>{state.offset=Math.max(0,state.offset-20);void run(list);};
+$("next").onclick=()=>{state.offset+=20;void run(list);};
 $("close-detail").onclick=()=>{state.selected=null;$("detail-panel").hidden=true;};
-$("create-form").onsubmit=e=>{e.preventDefault();run(async()=>{const body=Object.fromEntries(new FormData(e.target));body.service_id=Number(body.service_id);await api("/api/incidents",{method:"POST",body:JSON.stringify(body)});e.target.reset();$("filter-form").reset();state.offset=0;notice("Nouvel incident enregistré.");await refresh();});};
-run(boot);
+$("create-form").onsubmit=e=>{e.preventDefault();void run(async()=>{const body=Object.fromEntries(new FormData(e.target));body.service_id=Number(body.service_id);await api("/api/incidents",{method:"POST",body:JSON.stringify(body)});e.target.reset();$("filter-form").reset();state.offset=0;notice("Nouvel incident enregistré.");await refresh();});};
+void run(boot);
