@@ -21,11 +21,37 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
+      - name: Set up Node.js 24
+        uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
       - name: JavaScript syntax validation
         run: node --check app.js
 
       - name: Frontend tests
         run: python3 -m unittest discover -s tests -v
+
+      - name: JavaScript functional tests and LCOV coverage
+        run: |
+          mkdir -p coverage
+          node --test --experimental-test-coverage \
+            --test-coverage-include=app.js \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            --test-reporter=lcov --test-reporter-destination=coverage/lcov.info \
+            tests/frontend.test.cjs
+          test -s coverage/lcov.info
+          grep -q '^SF:app.js$' coverage/lcov.info
+
+      - name: Upload frontend test coverage
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: frontend-coverage
+          path: coverage/lcov.info
+          if-no-files-found: error
+          retention-days: 30
+          overwrite: true
 
   dependency_check:
     name: OWASP Dependency-Check Frontend
@@ -178,6 +204,7 @@ jobs:
 
   sonarqube:
     name: SonarQube Quality Gate
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -186,6 +213,17 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: Download frontend test coverage
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: frontend-coverage
+          path: coverage
+
+      - name: Verify LCOV report
+        run: |
+          test -s coverage/lcov.info
+          grep -q '^SF:app.js$' coverage/lcov.info
 
       - name: SonarQube Scan
         uses: SonarSource/sonarqube-scan-action@fd88b7d7ccbaefd23d8f36f73b59db7a3d246602 # v6
