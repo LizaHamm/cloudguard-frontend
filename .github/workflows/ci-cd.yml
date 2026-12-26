@@ -12,13 +12,14 @@ permissions:
 
 env:
   IMAGE: ghcr.io/lizahamm/cloudguard-frontend
+  TRIVY_IMAGE: ghcr.io/aquasecurity/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
 
 jobs:
   test:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: JavaScript syntax validation
         run: node --check app.js
@@ -26,12 +27,181 @@ jobs:
       - name: Frontend tests
         run: python3 -m unittest discover -s tests -v
 
+  dependency_check:
+    name: OWASP Dependency-Check Frontend
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Prepare JavaScript dependency inventory
+        run: |
+          umask 077
+          mkdir -p odc-reports
+
+          test -s app.js
+          test ! -f package.json
+          test ! -f package-lock.json
+
+          # Only tracked JavaScript is staged for the isolated scanner.
+          (
+            umask 022
+            mkdir -p "$RUNNER_TEMP/odc-input"
+            git ls-files -z -- '*.js' |
+              xargs -0 -r cp --parents -t "$RUNNER_TEMP/odc-input"
+          )
+
+          test -s "$RUNNER_TEMP/odc-input/app.js"
+
+          python3 - <<'PY'
+          import json
+          import subprocess
+          from html.parser import HTMLParser
+          from pathlib import Path
+          from urllib.parse import urlsplit
+
+          class Scripts(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.sources = []
+
+              def handle_starttag(self, tag, attrs):
+                  if tag == "script":
+                      src = dict(attrs).get("src")
+                      if src:
+                          self.sources.append(src)
+
+          parser = Scripts()
+          parser.feed(Path("index.html").read_text(encoding="utf-8"))
+          files = subprocess.check_output(
+              ["git", "ls-files", "-z", "--", "*.js"]
+          ).decode().split("\0")
+          files = [f for f in files if f]
+          external = [
+              src for src in parser.sources
+              if urlsplit(src).scheme or urlsplit(src).netloc
+          ]
+
+          inventory = {
+              "npm_manifest": False,
+              "javascript_files": files,
+              "html_script_sources": parser.sources,
+              "external_scripts": external,
+          }
+
+          Path("odc-reports/static-inventory.json").write_text(
+              json.dumps(inventory, indent=2), encoding="utf-8"
+          )
+          print(json.dumps(inventory, indent=2))
+
+          if external:
+              raise SystemExit("External scripts require dependency review")
+          PY
+
+      - name: Download OWASP image with preloaded database
+        run: |
+          ODC_TAG="registry.gitlab.com/gitlab-ci-utils/docker-dependency-check:latest"
+
+          docker pull "$ODC_TAG"
+          ODC_IMAGE=$(docker image inspect "$ODC_TAG" \
+            --format '{{index .RepoDigests 0}}')
+
+          test -n "$ODC_IMAGE"
+          echo "ODC_IMAGE=$ODC_IMAGE" >> "$GITHUB_ENV"
+          echo "OWASP image: $ODC_IMAGE"
+
+      - name: Scan JavaScript dependencies with OWASP
+        run: |
+          CID=$(docker create \
+            --entrypoint /bin/sh \
+            "$ODC_IMAGE" \
+            -c 'mkdir -p /tmp/odc-reports &&
+              /usr/share/dependency-check/bin/dependency-check.sh \
+              --project "CloudGuard Frontend" \
+              --scan /tmp/odc-input \
+              --format ALL \
+              --out /tmp/odc-reports \
+              --noupdate \
+              --failOnCVSS 7 \
+              --log /tmp/odc-reports/dependency-check.log')
+
+          trap 'docker rm -f "$CID" >/dev/null 2>&1 || true' EXIT
+
+          docker cp "$RUNNER_TEMP/odc-input" "$CID:/tmp/odc-input"
+
+          START_EXIT=0
+          docker start -a "$CID" || START_EXIT=$?
+
+          STATE=$(docker inspect --format '{{.State.Status}}' "$CID")
+          SCAN_EXIT=$(docker inspect --format '{{.State.ExitCode}}' "$CID")
+
+          test "$STATE" = "exited"
+          docker cp "$CID:/tmp/odc-reports/." odc-reports/
+
+          test -s odc-reports/dependency-check-report.html
+          test -s odc-reports/dependency-check-report.json
+          grep -F 'Finished RetireJS Analyzer' odc-reports/dependency-check.log
+
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(
+              Path("odc-reports/dependency-check-report.json")
+              .read_text(encoding="utf-8")
+          )
+          dependencies = report["dependencies"]
+          print(f"Dependencies identified: {len(dependencies)}")
+          for source in report.get("scanInfo", {}).get("dataSource", []):
+              print(source.get("name", ""), source.get("timestamp", ""))
+          if not dependencies:
+              print("No third-party JavaScript dependency identified by the scanner.")
+          PY
+
+          if [ "$SCAN_EXIT" -ne 0 ]; then
+            exit "$SCAN_EXIT"
+          fi
+          exit "$START_EXIT"
+
+      - name: Upload OWASP frontend reports
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: OWASP-Dependency-Check-Frontend
+          path: odc-reports/
+          if-no-files-found: warn
+          retention-days: 30
+          overwrite: true
+
+  sonarqube:
+    name: SonarQube Quality Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: SonarQube Scan
+        uses: SonarSource/sonarqube-scan-action@fd88b7d7ccbaefd23d8f36f73b59db7a3d246602 # v6
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          args: >
+            -Dsonar.qualitygate.wait=true
+            -Dsonar.qualitygate.timeout=300
+
   build:
-    needs: test
+    needs: [test, dependency_check, sonarqube]
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Build static frontend
         run: |
@@ -39,8 +209,74 @@ jobs:
           cp index.html app.js style.css dist/
           ls -lh dist/
 
-  docker_image:
+  security_scan:
+    name: Trivy Security Scan
     needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Scan source for secrets
+        run: |
+          docker pull "$TRIVY_IMAGE"
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE:/src:ro" \
+            "$TRIVY_IMAGE" fs \
+            --scanners secret \
+            --skip-dirs /src/.git \
+            --exit-code 1 /src
+
+      - name: Build candidate Docker image
+        run: |
+          mkdir -p "$RUNNER_TEMP/frontend-candidate" trivy-reports
+          docker build --pull -t "$IMAGE:$GITHUB_SHA" .
+          docker save -o "$RUNNER_TEMP/frontend-candidate/frontend-image.tar" \
+            "$IMAGE:$GITHUB_SHA"
+
+          cd "$RUNNER_TEMP/frontend-candidate"
+          sha256sum frontend-image.tar > frontend-image.sha256
+
+      - name: Scan candidate Docker image
+        run: |
+          docker run --rm \
+            -v "$RUNNER_TEMP/frontend-candidate:/scan:ro" \
+            -v "$GITHUB_WORKSPACE/trivy-reports:/report" \
+            "$TRIVY_IMAGE" image \
+            --input /scan/frontend-image.tar \
+            --scanners vuln \
+            --severity HIGH,CRITICAL \
+            --exit-code 1 \
+            --format json \
+            --output /report/trivy-image.json
+
+          test -s trivy-reports/trivy-image.json
+
+      - name: Upload Trivy report
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: Trivy-Frontend
+          path: trivy-reports/
+          if-no-files-found: warn
+          retention-days: 30
+          overwrite: true
+
+      - name: Save scanned image for publication
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: frontend-scanned-image
+          path: ${{ runner.temp }}/frontend-candidate/
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  docker_image:
+    needs: security_scan
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main'
 
@@ -49,7 +285,19 @@ jobs:
       packages: write
 
     steps:
-      - uses: actions/checkout@v6
+      - name: Download scanned image
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: frontend-scanned-image
+          path: candidate
+
+      - name: Verify and load candidate image
+        run: |
+          cd candidate
+          sha256sum -c frontend-image.sha256
+          docker load -i frontend-image.tar
+          docker image inspect "$IMAGE:$GITHUB_SHA" --format '{{.Id}}'
+          docker tag "$IMAGE:$GITHUB_SHA" "$IMAGE:latest"
 
       - name: Login to GHCR
         env:
@@ -57,14 +305,10 @@ jobs:
         run: |
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
 
-      - name: Build Docker image
+      - name: Push scanned Docker image
         run: |
-          docker build -t "$IMAGE:latest" -t "$IMAGE:$GITHUB_SHA" .
-
-      - name: Push Docker image
-        run: |
-          docker push "$IMAGE:latest"
           docker push "$IMAGE:$GITHUB_SHA"
+          docker push "$IMAGE:latest"
 
   deploy:
     needs: docker_image
@@ -77,7 +321,7 @@ jobs:
 
     steps:
       - name: Connect to Tailscale
-       uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
         with:
           authkey: ${{ secrets.TAILSCALE_AUTHKEY }}
 
