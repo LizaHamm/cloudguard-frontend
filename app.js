@@ -5,7 +5,7 @@ const txt=x=>labels[x]??x??"—";
 function el(tag,text,cls){const n=document.createElement(tag);if(text!==undefined)n.textContent=String(text);if(cls)n.className=cls;return n;}
 function notice(msg="",error=false){$("notice").textContent=msg;$("notice").classList.toggle("error",error);}
 function date(v){return v?new Date(v).toLocaleString("fr-FR"):"—";}
-function logout(msg=""){state.token=null;state.user=null;state.selected=null;sessionStorage.removeItem("cloudguard_token");$("workspace").hidden=true;$("profile").hidden=true;$("login-page").hidden=false;$("login-form").reset();notice(msg);}
+function logout(msg=""){state.token=null;state.user=null;mlReset();state.selected=null;sessionStorage.removeItem("cloudguard_token");$("workspace").hidden=true;$("profile").hidden=true;$("login-page").hidden=false;$("login-form").reset();notice(msg);}
 async function api(path,options={}){
  const headers={...options.headers};if(state.token)headers.Authorization="Bearer "+state.token;
  if(options.body)headers["Content-Type"]="application/json";
@@ -18,6 +18,7 @@ async function boot(){
  const h=await api("/health");state.phase=h.phase;
  if(!state.token)return;
  state.user=await api("/api/auth/me");
+ mlReset();
  $("profile").hidden=false;$("user-label").textContent=state.user.name+" · "+txt(state.user.role);
  $("login-page").hidden=true;$("workspace").hidden=false;$("phase-label").textContent="CloudGuard · TP"+state.phase;
  $("new-panel").hidden=state.user.role==="SUPERVISOR";
@@ -60,4 +61,151 @@ $("prev").onclick=()=>{state.offset=Math.max(0,state.offset-20);void run(list);}
 $("next").onclick=()=>{state.offset+=20;void run(list);};
 $("close-detail").onclick=()=>{state.selected=null;$("detail-panel").hidden=true;};
 $("create-form").onsubmit=e=>{e.preventDefault();void run(async()=>{const body=Object.fromEntries(new FormData(e.target));body.service_id=Number(body.service_id);await api("/api/incidents",{method:"POST",body:JSON.stringify(body)});e.target.reset();$("filter-form").reset();state.offset=0;notice("Nouvel incident enregistré.");await refresh();});};
+
+// CLOUDGUARD ML DASHBOARD
+let mlRequest = 0;
+
+function mlAllowed() {
+  return state.phase === 2 && state.user !== null &&
+    ["ADMIN", "SUPERVISOR"].includes(state.user.role);
+}
+
+function mlReset() {
+  mlRequest += 1;
+  $("ml-panel").hidden = true;
+  $("ml-navigation").hidden = !mlAllowed();
+  $("ml-toggle").textContent = "Analyse ML";
+  $("ml-toggle").ariaExpanded = "false";
+  $("ml-status").textContent = "";
+  $("ml-metrics").replaceChildren();
+  $("ml-rows").replaceChildren();
+}
+
+function mlMetricValue(data, key) {
+  if (data === null || typeof data !== "object") return undefined;
+  if (Object.hasOwn(data, key)) return data[key];
+  for (const child of Object.values(data)) {
+    const value = mlMetricValue(child, key);
+    if (value !== undefined) return value;
+  }
+  return undefined;
+}
+
+function mlLogRows(data) {
+  if (data === null || typeof data !== "object") return [];
+  if (Object.hasOwn(data, "log_count") && Object.hasOwn(data, "is_synthetic")) return [data];
+  return Object.values(data).flatMap(mlLogRows);
+}
+
+function mlCountRealLogs(stats) {
+  const rows = mlLogRows(stats);
+  if (!rows.length) return undefined;
+  return rows.filter(row => row.is_synthetic === false)
+    .reduce((sum, row) => sum + Number(row.log_count), 0);
+}
+
+function mlRenderMetrics(stats) {
+  const values = [
+    ["Logs réels enregistrés", mlCountRealLogs(stats)],
+    ["Prédictions (ensemble)", mlMetricValue(stats, "total_predictions")],
+    ["Prédictions signalées", mlMetricValue(stats, "anomaly_predictions")],
+    ["Incidents ML associés", mlMetricValue(stats, "generated_incidents")],
+  ];
+  const metrics = $("ml-metrics");
+  metrics.replaceChildren();
+  for (const [label, value] of values) {
+    const card = el("div", undefined, "metric");
+    card.append(el("span", label), el("strong", value == null ? "—" : value));
+    metrics.append(card);
+  }
+}
+
+function mlPredictions(result) {
+  if (Array.isArray(result)) return result;
+  for (const key of ["predictions", "items", "results", "data"]) {
+    if (Array.isArray(result?.[key])) return result[key];
+  }
+  throw Error("Format des prédictions ML non reconnu.");
+}
+
+function mlDecimal(value) {
+  return value == null ? "—" : Number(value).toFixed(3);
+}
+
+function mlConfidence(value) {
+  return value == null ? "—" : (100 * Number(value)).toFixed(1) + " %";
+}
+
+function mlRenderPredictions(rows) {
+  const target = $("ml-rows");
+  target.replaceChildren();
+  for (const p of rows) {
+    const tr = el("tr");
+    const detection = p.is_anomaly ? "Signalée" : "Normale";
+    const source = p.is_synthetic === true ? "Synthétique" : "Réelle";
+    const detected = el("td");
+    detected.append(el("span", detection, p.is_anomaly ? "chip HIGH" : "chip RESOLVED"));
+    const priority = el("td");
+    priority.append(el("span", txt(p.predicted_priority), "chip " + (p.predicted_priority ?? "")));
+    tr.append(
+      el("td", date(p.predicted_at)),
+      el("td", p.service_name ?? "—"),
+      el("td", (p.log_source ?? "—") + " · " + source),
+      detected,
+      el("td", mlDecimal(p.anomaly_score)),
+      priority,
+      el("td", mlConfidence(p.confidence)),
+      el("td", p.recommended_technician_name ?? "Non proposé"),
+      el("td", p.incident_id == null ? "Non lié" : "#" + p.incident_id)
+    );
+    target.append(tr);
+  }
+  if (!rows.length) {
+    const tr = el("tr");
+    const td = el("td", "Aucune prédiction disponible.");
+    td.colSpan = 9;
+    tr.append(td);
+    target.append(tr);
+  }
+}
+
+async function mlLoad() {
+  if (!mlAllowed() || $("ml-panel").hidden) return;
+  const request = ++mlRequest;
+  $("ml-status").textContent = "Chargement des résultats ML…";
+  $("ml-refresh").disabled = true;
+  try {
+    const [stats, predictions] = await Promise.all([
+      api("/api/ml/stats"),
+      api("/api/ml/predictions?limit=50&offset=0"),
+    ]);
+    if (request !== mlRequest) return;
+    const rows = mlPredictions(predictions);
+    mlRenderMetrics(stats);
+    mlRenderPredictions(rows);
+    $("ml-status").textContent = "Résultats actualisés · " + rows.length + " prédiction(s) affichée(s).";
+  } catch (error) {
+    if (request !== mlRequest) return;
+    $("ml-metrics").replaceChildren();
+    $("ml-rows").replaceChildren();
+    $("ml-status").textContent = "Impossible de charger le ML : " + error.message;
+  } finally {
+    if (request === mlRequest) $("ml-refresh").disabled = false;
+  }
+}
+
+$("ml-toggle").onclick = () => {
+  if (!mlAllowed()) return;
+  if (!$("ml-panel").hidden) {
+    mlReset();
+    return;
+  }
+  $("ml-panel").hidden = false;
+  $("ml-toggle").textContent = "Fermer l'analyse ML";
+  $("ml-toggle").ariaExpanded = "true";
+  return mlLoad();
+};
+
+$("ml-refresh").onclick = mlLoad;
+
 void run(boot);

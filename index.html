@@ -10,7 +10,34 @@
 </section>
 <section id="workspace" hidden>
   <div class="heading"><div><p class="eyebrow" id="phase-label"></p><h1>Incidents</h1></div><button id="reload" class="secondary">Actualiser</button></div>
-  <section id="dashboard" hidden><h2>Tableau de bord</h2><div id="metrics" class="metrics"></div><div class="charts"><div class="panel"><h3>Par statut</h3><div id="status-chart"></div></div><div class="panel"><h3>Par priorité</h3><div id="priority-chart"></div></div><div class="panel"><h3>Par service</h3><div id="service-chart"></div></div></div><div class="panel"><h3>Incidents critiques non résolus</h3><ul id="critical-list"></ul></div></section>
+  
+  <!-- CLOUDGUARD ML DASHBOARD -->
+  <div id="ml-navigation" class="ml-navigation" hidden>
+    <button id="ml-toggle" type="button" class="secondary" aria-controls="ml-panel" aria-expanded="false">Analyse ML</button>
+  </div>
+  <section id="ml-panel" class="panel ml-panel" hidden aria-labelledby="ml-title">
+    <div class="heading ml-heading">
+      <div>
+        <p class="eyebrow">Surveillance intelligente</p>
+        <h2 id="ml-title">Machine Learning</h2>
+      </div>
+      <button id="ml-refresh" class="secondary" type="button">Actualiser les résultats</button>
+    </div>
+    <p class="ml-note">Mode observation : le moteur analyse les journaux et propose des recommandations. Une prédiction ne signifie pas qu'un incident a été créé.</p>
+    <p id="ml-status" class="ml-status" role="status" aria-live="polite"></p>
+    <div id="ml-metrics" class="metrics"></div>
+    <div class="ml-table-title">
+      <h3>Dernières prédictions</h3>
+      <span>50 résultats maximum · données réelles et synthétiques distinguées</span>
+    </div>
+    <div class="table-wrap">
+      <table class="ml-table">
+        <thead><tr><th>Date</th><th>Service</th><th>Source</th><th>Détection</th><th>Score</th><th>Priorité</th><th>Confiance</th><th>Technicien recommandé</th><th>Incident lié</th></tr></thead>
+        <tbody id="ml-rows"></tbody>
+      </table>
+    </div>
+  </section>
+<section id="dashboard" hidden><h2>Tableau de bord</h2><div id="metrics" class="metrics"></div><div class="charts"><div class="panel"><h3>Par statut</h3><div id="status-chart"></div></div><div class="panel"><h3>Par priorité</h3><div id="priority-chart"></div></div><div class="panel"><h3>Par service</h3><div id="service-chart"></div></div></div><div class="panel"><h3>Incidents critiques non résolus</h3><ul id="critical-list"></ul></div></section>
   <div class="workspace-grid">
     <section id="new-panel" class="panel" hidden><h2>Déclarer un incident</h2><form id="create-form"><label>Titre<input name="title" maxlength="180" required></label><label>Description<textarea name="description" maxlength="4000" rows="4" required></textarea></label><label>Service<select name="service_id" required id="create-service"></select></label><label>Priorité<select name="priority" required><option>LOW</option><option>MEDIUM</option><option>HIGH</option><option>CRITICAL</option></select></label><button type="submit">Créer l’incident</button></form></section>
     <section class="panel list-panel"><h2>Liste des incidents</h2><form id="filter-form" class="filters"><label>Statut<select name="status"><option value="">Tous</option><option>OPEN</option><option>IN_PROGRESS</option><option>RESOLVED</option></select></label><label>Priorité<select name="priority"><option value="">Toutes</option><option>LOW</option><option>MEDIUM</option><option>HIGH</option><option>CRITICAL</option></select></label><label>Service<select name="service_id" id="filter-service"><option value="">Tous</option></select></label><button class="secondary" type="submit">Filtrer</button></form>
