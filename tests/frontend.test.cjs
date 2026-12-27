@@ -7,7 +7,7 @@ const vm = require("node:vm");
 const appPath = path.resolve(__dirname, "../app.js");
 const source = fs.readFileSync(appPath, "utf8");
 
-function browser() {
+function browser(role = "ADMIN", mlMode = "normal") {
   const elements = new Map();
   const storage = new Map();
   const requests = [];
@@ -56,10 +56,37 @@ function browser() {
       return response({ access_token: "local-test-session" });
     }
     if (url === "/api/auth/me") {
-      return response({ id: 1, name: "Admin", role: "ADMIN" });
+      return response({ id: 1, name: "Admin", role });
     }
     if (url === "/api/services") return response([{ id: 1, name: "API" }]);
     if (url === "/api/technicians") return response([{ id: 9, name: "Tech" }]);
+
+    if (url === "/api/ml/stats") {
+      return response({
+        detection: { total_predictions: 3, anomaly_predictions: 2, generated_incidents: 0 },
+        logs: [
+          { is_synthetic: false, log_count: 62 },
+          { is_synthetic: true, log_count: 9 },
+        ],
+      });
+    }
+    if (url.startsWith("/api/ml/predictions?")) {
+      if (mlMode === "empty") return response([]);
+      if (mlMode === "invalid") return response({ invalid: true });
+      const predictions = [{
+        id: 1, predicted_at: "2026-12-27T13:00:00Z",
+        service_name: "CloudGuard Backend", log_source: "backend",
+        is_synthetic: false, is_anomaly: true, anomaly_score: 0.21,
+        predicted_priority: "HIGH", confidence: 0.9,
+        recommended_technician_name: "Tech", incident_id: null,
+      }, {
+        id: 2, predicted_at: null, service_name: null, log_source: null,
+        is_synthetic: true, is_anomaly: false, anomaly_score: null,
+        predicted_priority: null, confidence: null,
+        recommended_technician_name: null, incident_id: 8,
+      }];
+      return response(mlMode === "wrapped" ? { items: predictions } : predictions);
+    }
     if (url === "/api/stats") {
       return response({
         total: 1, by_status: { OPEN: 1 }, resolved: 0,
@@ -190,4 +217,63 @@ test("rejected authentication and expired sessions show errors", async () => {
   assert.equal(b.get("workspace").hidden, true);
   assert.equal(b.get("notice").textContent, "Session expired");
   assert.equal(b.get("notice").classList.error, true);
+});
+
+
+// CLOUDGUARD ML DASHBOARD TESTS
+test("ML dashboard shows actual statistics, prediction fields and refresh", async () => {
+  const b = browser();
+  await b.flush();
+  await b.submit("login-form", { email: "admin@example.test", password: "example" });
+  assert.equal(b.get("ml-navigation").hidden, false);
+  assert.equal(b.get("ml-panel").hidden, true);
+  await b.click("ml-toggle");
+  assert.equal(b.get("ml-panel").hidden, false);
+  assert.equal(b.get("ml-metrics").children[0].children[1].textContent, "62");
+  assert.equal(b.get("ml-metrics").children[3].children[1].textContent, "0");
+  assert.equal(b.get("ml-rows").children.length, 2);
+  assert.equal(b.get("ml-rows").children[0].children[7].textContent, "Tech");
+  assert.equal(b.get("ml-rows").children[0].children[8].textContent, "Non lié");
+  assert.equal(b.get("ml-rows").children[1].children[8].textContent, "#8");
+  assert.equal(b.requests.find(r => r.url === "/api/ml/stats").headers.Authorization, "Bearer local-test-session");
+  await b.click("ml-refresh");
+  assert.equal(b.requests.filter(r => r.url === "/api/ml/stats").length, 2);
+  await b.click("ml-toggle");
+  assert.equal(b.get("ml-panel").hidden, true);
+  assert.equal(b.get("ml-rows").children.length, 0);
+  await b.click("ml-toggle");
+  await b.click("logout");
+  assert.equal(b.get("ml-panel").hidden, true);
+  assert.equal(b.get("ml-navigation").hidden, true);
+});
+
+test("supervisor sees ML; empty predictions and HTTP errors handled", async () => {
+  const b = browser("SUPERVISOR", "empty");
+  await b.flush();
+  await b.submit("login-form", { email: "supervisor@example.test", password: "example" });
+  await b.click("ml-toggle");
+  assert.equal(b.get("ml-rows").children[0].children[0].textContent, "Aucune prédiction disponible.");
+  b.fail("/api/ml/stats", 503, "Indisponible");
+  await b.click("ml-refresh");
+  assert.match(b.get("ml-status").textContent, /Indisponible/);
+  assert.equal(b.get("workspace").hidden, false);
+  await b.click("ml-refresh");
+  assert.match(b.get("ml-status").textContent, /actualisés/);
+});
+
+test("technician cannot access ML; malformed and wrapped responses are handled", async () => {
+  const tech = browser("TECHNICIAN");
+  await tech.flush();
+  await tech.submit("login-form", { email: "tech@example.test", password: "example" });
+  assert.equal(tech.get("ml-navigation").hidden, true);
+  await tech.click("ml-toggle");
+  await tech.click("ml-refresh");
+  assert.equal(tech.requests.some(r => r.url.startsWith("/api/ml/")), false);
+  for (const [mode, expected] of [["wrapped", /actualisés/], ["invalid", /non reconnu/]]) {
+    const b = browser("ADMIN", mode);
+    await b.flush();
+    await b.submit("login-form", { email: "admin@example.test", password: "example" });
+    await b.click("ml-toggle");
+    assert.match(b.get("ml-status").textContent, expected);
+  }
 });
